@@ -178,7 +178,13 @@ function SchoolDashboard() {
         if (schoolError) return
 
         setSchool(schoolData)
-        await Promise.all([fetchStats(), fetchTeachers(), fetchStudents(), fetchClasses()])
+        // Pass schoolData directly — React state (school) hasn't updated yet at this point
+        await Promise.all([
+          fetchStats(schoolData),
+          fetchTeachers(schoolData),
+          fetchStudents(schoolData),
+          fetchClasses(schoolData),
+        ])
       } catch (error) {
         console.error('Error in loadData:', error)
       }
@@ -189,14 +195,15 @@ function SchoolDashboard() {
     return () => window.removeEventListener('online', handleOnline)
   }, [])
 
-  async function fetchStats() {
-    if (!school) return
+  async function fetchStats(schoolData) {
+    const s = schoolData || school
+    if (!s) return
     try {
       const [{ count: sc }, { count: tc }, { count: cc }, { count: pc }] = await Promise.all([
-        supabase.from('students').select('*', { count: 'exact', head: true }).eq('school_id', school.id),
-        supabase.from('teachers').select('*', { count: 'exact', head: true }).eq('school_id', school.id).eq('status', 'approved'),
-        supabase.from('classes').select('*', { count: 'exact', head: true }).eq('school_id', school.id),
-        supabase.from('students').select('parent_id', { count: 'exact', head: true }).eq('school_id', school.id).not('parent_id', 'is', null),
+        supabase.from('students').select('*', { count: 'exact', head: true }).eq('school_id', s.id),
+        supabase.from('teachers').select('*', { count: 'exact', head: true }).eq('school_id', s.id).eq('status', 'approved'),
+        supabase.from('classes').select('*', { count: 'exact', head: true }).eq('school_id', s.id),
+        supabase.from('students').select('parent_id', { count: 'exact', head: true }).eq('school_id', s.id).not('parent_id', 'is', null),
       ])
       setStats({ totalStudents: sc || 0, totalTeachers: tc || 0, totalClasses: cc || 0, totalParents: pc || 0 })
     } catch (e) { console.error(e) }
@@ -326,21 +333,23 @@ function SchoolDashboard() {
     await fetchStudents()
   }
 
-  async function fetchStudents() {
-    if (!school) return
+  async function fetchStudents(schoolData) {
+    const s = schoolData || school
+    if (!s) return
     try {
-      const { data } = await supabase.from('students').select('*').eq('school_id', school.id).order('created_at', { ascending: false })
+      const { data } = await supabase.from('students').select('*').eq('school_id', s.id).order('created_at', { ascending: false })
       setStudents(data || [])
     } catch (e) { console.error(e) }
   }
 
-  async function fetchTeachers() {
-    if (!school) return
+  async function fetchTeachers(schoolData) {
+    const s = schoolData || school
+    if (!s) return
     try {
       setTeacherLoading(true); setTeacherError(null)
       const [{ data: pending, error: pe }, { data: approved, error: ae }] = await Promise.all([
-        supabase.from('teachers').select('*').eq('school_id', school.id).eq('status', 'pending').order('created_at', { ascending: false }),
-        supabase.from('teachers').select('*').eq('school_id', school.id).eq('status', 'approved').order('created_at', { ascending: false }),
+        supabase.from('teachers').select('*').eq('school_id', s.id).eq('status', 'pending').order('created_at', { ascending: false }),
+        supabase.from('teachers').select('*').eq('school_id', s.id).eq('status', 'approved').order('created_at', { ascending: false }),
       ])
       if (pe) setTeacherError('Failed to load pending teachers'); else setPendingTeachers(pending || [])
       if (ae) setTeacherError('Failed to load approved teachers'); else setApprovedTeachers(approved || [])
@@ -472,10 +481,11 @@ function SchoolDashboard() {
     } catch (e) { setStudentError(e.message || 'Failed to add student') } finally { setStudentLoading(false) }
   }
 
-  async function fetchClasses() {
-    if (!school) return
+  async function fetchClasses(schoolData) {
+    const s = schoolData || school
+    if (!s) return
     try {
-      const { data } = await supabase.from('classes').select('id, class_name, grade_level, curriculum_type, teacher_id').eq('school_id', school.id).order('grade_level', { ascending: true })
+      const { data } = await supabase.from('classes').select('id, class_name, grade_level, curriculum_type, teacher_id').eq('school_id', s.id).order('grade_level', { ascending: true })
       setClasses(data || [])
     } catch (e) { console.error(e) }
   }

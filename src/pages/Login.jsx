@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 
 function Login() {
@@ -68,6 +69,12 @@ function Login() {
           >
             {loading ? 'Signing in...' : 'Sign In'}
           </button>
+         <p className="text-center text-sm text-gray-500 mt-4">
+  Are you a school?{' '}
+  <Link to="/signup" className="text-blue-600 hover:text-blue-800">
+    Register Your School
+  </Link>
+</p>
         </form>
       </div>
     </div>

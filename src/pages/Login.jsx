@@ -147,6 +147,14 @@ function Login() {
                 Apply to join your school
               </Link>
             </p>
+            <div className="pt-3">
+              <Link
+                to="/student-login"
+                className="inline-flex items-center justify-center w-full py-2.5 border border-indigo-200 text-indigo-600 hover:bg-indigo-50 rounded-lg text-sm font-medium transition-colors"
+              >
+                🎒 Student Login
+              </Link>
+            </div>
           </div>
         </div>
       </div>

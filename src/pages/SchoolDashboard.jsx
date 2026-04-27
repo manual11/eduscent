@@ -5,8 +5,11 @@ import {
   GraduationCap, Users, BookOpen, Bell, Search, Plus, Upload, Download,
   CheckCircle, XCircle, Clock, Send, BarChart3, ChevronDown, Filter,
   MoreVertical, UserPlus, FileSpreadsheet, Menu, X, LogOut, Mail,
-  LayoutDashboard, ChevronRight, School
+  LayoutDashboard, ChevronRight, School, BookMarked, Trash2, Sparkles,
+  ChevronUp, MessageCircle, ArrowRight, AlertCircle, Info
 } from 'lucide-react'
+import { getSuggestions, logEvent } from '../services/eduman/rulesEngine'
+import EdumanWidget from '../components/eduman/EdumanWidget'
 
 // ── Shared primitives ─────────────────────────────────────────────────────────
 
@@ -76,6 +79,17 @@ function FormField({ label, required, children }) {
 
 const inputCls = 'w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors'
 
+function BackButton({ onClick }) {
+  return (
+    <button
+      onClick={onClick}
+      className="inline-flex items-center text-sm text-gray-500 hover:text-gray-800 bg-transparent border border-gray-200 hover:border-gray-400 px-4 py-1.5 rounded-full transition-all duration-200 font-medium"
+    >
+      Back
+    </button>
+  )
+}
+
 // ── Main Component ────────────────────────────────────────────────────────────
 
 function SchoolDashboard() {
@@ -100,6 +114,7 @@ function SchoolDashboard() {
   const [studentLoading, setStudentLoading] = useState(false)
   const [studentError, setStudentError] = useState(null)
   const [studentSuccess, setStudentSuccess] = useState(null)
+  const [pinModal, setPinModal] = useState(null) // { name, pin, pins: [{name,upi,grade,pin}] }
   const [searchQuery, setSearchQuery] = useState('')
   const [gradeFilter, setGradeFilter] = useState('')
 
@@ -128,6 +143,30 @@ function SchoolDashboard() {
   const [classConfig, setClassConfig] = useState([])
   const [selectedCurriculum, setSelectedCurriculum] = useState('')
 
+  // Teacher profile modal state
+  const [selectedTeacher, setSelectedTeacher] = useState(null)
+  const [showTeacherProfile, setShowTeacherProfile] = useState(false)
+  const [editSubject, setEditSubject] = useState('')
+  const [teacherSaving, setTeacherSaving] = useState(false)
+  const [teacherSaveMsg, setTeacherSaveMsg] = useState(null)
+
+  // Student profile modal
+  const [profileStudent, setProfileStudent] = useState(null)
+  const [showStudentProfile, setShowStudentProfile] = useState(false)
+  const [editingStudent, setEditingStudent] = useState(false)
+  const [editStudentData, setEditStudentData] = useState({})
+  const [studentEditSaving, setStudentEditSaving] = useState(false)
+  const [studentEditMsg, setStudentEditMsg] = useState(null)
+  const [studentPin, setStudentPin] = useState(null)
+  const [studentPinLoading, setStudentPinLoading] = useState(false)
+  const [showClassAssign, setShowClassAssign] = useState(false)
+  const [assignTeacher, setAssignTeacher] = useState(null)
+  const [assignedClassIds, setAssignedClassIds] = useState([]) // class ids currently ticked
+  const [classSaving, setClassSaving] = useState(false)
+  const [classSaveMsg, setClassSaveMsg] = useState(null)
+  const [showClassTeacherModal, setShowClassTeacherModal] = useState(false)
+  const [selectedClassForTeacher, setSelectedClassForTeacher] = useState(null)
+
   // Messages
   const [messages, setMessages] = useState([])
   const [sentMessages, setSentMessages] = useState([])
@@ -152,8 +191,27 @@ function SchoolDashboard() {
     { id: 'teachers',  label: 'Teachers',  icon: Users },
     { id: 'students',  label: 'Students',  icon: GraduationCap },
     { id: 'classes',   label: 'Classes',   icon: BookOpen },
+    { id: 'subjects',  label: 'Subjects',  icon: BookMarked },
     { id: 'messages',  label: 'Messages',  icon: Mail },
   ]
+
+  // Subjects state
+  const [subjects, setSubjects] = useState([])
+  const [subjectLoading, setSubjectLoading] = useState(false)
+  const [newSubjectName, setNewSubjectName] = useState('')
+  const [subjectError, setSubjectError] = useState(null)
+  const [subjectSuccess, setSubjectSuccess] = useState(null)
+  const [subjectCurriculum, setSubjectCurriculum] = useState('CBC')
+  const [subjectSearch, setSubjectSearch] = useState('')
+
+  // Subject search in teacher profile dropdown
+  const [subjectDropdownSearch, setSubjectDropdownSearch] = useState('')
+  const [showSubjectDropdown, setShowSubjectDropdown] = useState(false)
+
+  // Eduman state
+  const [edumanOpen, setEdumanOpen] = useState(false)
+  const [edumanSuggestions, setEdumanSuggestions] = useState([])
+  const [edumanLoading, setEdumanLoading] = useState(false)
 
   const cleanupChannel = () => {
     if (messagesChannelRef.current) {
@@ -184,6 +242,7 @@ function SchoolDashboard() {
           fetchTeachers(schoolData),
           fetchStudents(schoolData),
           fetchClasses(schoolData),
+          fetchSubjects(schoolData),
         ])
       } catch (error) {
         console.error('Error in loadData:', error)
@@ -276,6 +335,7 @@ function SchoolDashboard() {
       setMessageSubject(''); setMessageContent(''); setSelectedRecipient(null); setRecipientSearch('')
       setBroadcastRecipients({ teachers: false, parents: false, students: false })
       setShowComposeForm(false); setMessageSuccess('Message sent successfully!')
+      await logEvent(user?.id, 'school_admin', 'message_sent', { school_id: school.id })
       await Promise.all([fetchMessages(), fetchSentMessages()])
       setTimeout(() => setMessageSuccess(null), 3000)
     } catch (e) { setMessageError('Failed to send message') } finally { setMessageLoading(false) }
@@ -320,8 +380,19 @@ function SchoolDashboard() {
   }
 
   async function insertStudent(data) {
-    const { error } = await supabase.from('students').insert([{ ...data, school_id: school.id, admission_date: new Date().toISOString().split('T')[0] }]).select()
+    // Trim all string fields to prevent whitespace issues
+    const cleaned = Object.fromEntries(
+      Object.entries(data).map(([k, v]) => [k, typeof v === 'string' ? v.trim() : v])
+    )
+    const { data: inserted, error } = await supabase.from('students').insert([{
+      ...cleaned,
+      school_id: school.id,
+    }]).select().single()
     if (error) throw error
+    // Auto-generate 6-digit PIN
+    const pin = Math.floor(100000 + Math.random() * 900000).toString()
+    await supabase.from('student_access').insert([{ student_id: inserted.id, access_pin: pin }])
+    return { student: inserted, pin }
   }
 
   async function syncPendingStudents() {
@@ -367,6 +438,7 @@ function SchoolDashboard() {
       const { error } = await supabase.from('teachers').update({ status: 'approved', teacher_code: code }).eq('id', teacher.id)
       if (error) { setTeacherError('Failed to approve teacher'); return }
       if (teacher.class_assigned) await supabase.from('classes').update({ teacher_id: teacher.id }).eq('class_name', teacher.class_assigned).eq('school_id', school.id)
+      await logEvent(user?.id, 'school_admin', 'teacher_approved', { school_id: school.id, teacher_id: teacher.id })
       await fetchTeachers()
     } catch (e) { setTeacherError('Failed to approve teacher') } finally { setTeacherLoading(false) }
   }
@@ -447,19 +519,31 @@ function SchoolDashboard() {
 
   async function importStudentsFromExcel(list) {
     setStudentLoading(true); setStudentError(null); setStudentSuccess(null)
-    let ok = 0, fail = 0; const errors = []
+    let ok = 0, fail = 0; const errors = []; const generatedPins = []
     for (const s of list) {
       if (!s.upi || !s.surname || !s.first_name) continue
       try {
         const ve = await validateStudent(s)
         if (ve.length) { errors.push(`${s.upi}: ${ve.join(', ')}`); fail++; continue }
-        if (navigator.onLine) { await insertStudent(s) }
-        else { const p = JSON.parse(localStorage.getItem('pendingStudents') || '[]'); p.push(s); localStorage.setItem('pendingStudents', JSON.stringify(p)) }
+        if (navigator.onLine) {
+          const { student, pin } = await insertStudent(s)
+          generatedPins.push({ name: `${s.surname} ${s.first_name}`, upi: s.upi, grade: s.grade_level, pin })
+        } else {
+          const p = JSON.parse(localStorage.getItem('pendingStudents') || '[]'); p.push(s); localStorage.setItem('pendingStudents', JSON.stringify(p))
+        }
         ok++
       } catch (e) { errors.push(`${s.upi}: ${e.message}`); fail++ }
     }
     setStudentLoading(false)
-    if (ok > 0) { setStudentSuccess(`Imported ${ok} student(s)${fail > 0 ? ` (${fail} failed)` : ''}`); await fetchStudents(); await fetchStats() }
+    if (ok > 0) {
+      await logEvent(user?.id, 'school_admin', 'student_uploaded', { school_id: school.id, count: ok })
+      await fetchStudents(); await fetchStats()
+      if (generatedPins.length > 0) {
+        setPinModal({ name: null, pin: null, pins: generatedPins, count: ok, fail })
+      } else {
+        setStudentSuccess(`Imported ${ok} student(s)${fail > 0 ? ` (${fail} failed)` : ''}`)
+      }
+    }
     else if (fail > 0) setStudentError(`Import failed: ${errors.join('; ')}`)
   }
 
@@ -472,11 +556,14 @@ function SchoolDashboard() {
       if (!data.assessment_no) data.assessment_no = null
       if (!data.middle_name) data.middle_name = null
       if (!data.special_needs) data.special_needs = null
-      if (navigator.onLine) { await insertStudent(data) }
-      else { const p = JSON.parse(localStorage.getItem('pendingStudents') || '[]'); p.push(data); localStorage.setItem('pendingStudents', JSON.stringify(p)); setStudentSuccess('Saved offline. Will sync when reconnected.') }
+      if (navigator.onLine) {
+        const { student, pin } = await insertStudent(data)
+        setPinModal({ name: `${formData.surname}, ${formData.first_name}`, pin, pins: null })
+      } else { const p = JSON.parse(localStorage.getItem('pendingStudents') || '[]'); p.push(data); localStorage.setItem('pendingStudents', JSON.stringify(p)); setStudentSuccess('Saved offline. Will sync when reconnected.') }
       setFormData({ upi: '', assessment_no: '', surname: '', first_name: '', middle_name: '', birth_cert_no: '', dob: '', gender: '', nationality: '', county: '', sub_county: '', grade_level: '', adm_no: '', parent_name: '', parent_id: '', parent_phone: '', special_needs: '' })
       setShowStudentForm(false)
       setStudentSuccess(`Student ${formData.surname}, ${formData.first_name} added!`)
+      await logEvent(user?.id, 'school_admin', 'student_uploaded', { school_id: school.id, count: 1 })
       await fetchStudents(); await fetchStats()
     } catch (e) { setStudentError(e.message || 'Failed to add student') } finally { setStudentLoading(false) }
   }
@@ -530,8 +617,318 @@ function SchoolDashboard() {
       }
       if (toInsert.length) { const { error } = await supabase.from('classes').insert(toInsert); if (error) throw error }
       setShowClassConfig(false); setSelectedCurriculum(''); setClassConfig([])
+      await logEvent(user?.id, 'school_admin', 'class_created', { school_id: school.id, count: toInsert.length })
       await fetchClasses(); await fetchStats()
     } catch (e) { alert('Failed to generate classes. Please try again.') }
+  }
+
+  // ── Subjects ─────────────────────────────────────────────────────────────
+
+  async function fetchSubjects(schoolData) {
+    const s = schoolData || school
+    if (!s) return
+    try {
+      setSubjectLoading(true)
+      const { data } = await supabase
+        .from('subjects')
+        .select('*')
+        .eq('school_id', s.id)
+        .order('name', { ascending: true })
+      setSubjects(data || [])
+    } catch (e) { console.error(e) } finally { setSubjectLoading(false) }
+  }
+
+  async function addSubject(name) {
+    const trimmed = name.trim()
+    if (!trimmed || !school) return
+    if (subjects.find(s => s.name.toLowerCase() === trimmed.toLowerCase())) {
+      setSubjectError('Subject already exists')
+      return
+    }
+    try {
+      const { error } = await supabase.from('subjects').insert([{ school_id: school.id, name: trimmed }])
+      if (error) throw error
+      setNewSubjectName('')
+      setSubjectError(null)
+      await fetchSubjects()
+    } catch (e) { setSubjectError(e.message) }
+  }
+
+  async function deleteSubject(id) {
+    try {
+      await supabase.from('subjects').delete().eq('id', id)
+      await fetchSubjects()
+    } catch (e) { console.error(e) }
+  }
+
+  // Curriculum subject presets
+  const CURRICULUM_SUBJECTS = {
+    CBC: [
+      'Mathematics','English','Kiswahili','Science & Technology',
+      'Social Studies','Creative Arts & Sports','Religious Education',
+      'Agriculture','Home Science','Business Studies','Computer Science',
+      'Physical Education','Life Skills','Music','Art & Craft',
+    ],
+    '8-4-4': [
+      'Mathematics','English','Kiswahili','Science','Social Studies',
+      'Religious Education','Agriculture','Home Science','Business Studies',
+      'Computer Studies','Physical Education','Music','Art','Craft & Design',
+      'French','German','Arabic',
+    ],
+    'IGCSE': [
+      'Mathematics','English Language','English Literature','Biology',
+      'Chemistry','Physics','History','Geography','Economics',
+      'Business Studies','Computer Science','Art & Design','Music',
+      'Physical Education','French','Spanish','Kiswahili',
+    ],
+    'American': [
+      'Mathematics','English Language Arts','Science','Social Studies',
+      'History','Geography','Physical Education','Art','Music',
+      'Computer Science','Health Education','Foreign Language',
+    ],
+  }
+
+  async function generateSubjects() {
+    if (!school) return
+    const preset = CURRICULUM_SUBJECTS[subjectCurriculum] || []
+    const existing = subjects.map(s => s.name.toLowerCase())
+    const toInsert = preset
+      .filter(name => !existing.includes(name.toLowerCase()))
+      .map(name => ({ school_id: school.id, name }))
+    if (!toInsert.length) {
+      setSubjectSuccess('All subjects for this curriculum already exist.')
+      setTimeout(() => setSubjectSuccess(null), 3000)
+      return
+    }
+    try {
+      setSubjectLoading(true)
+      const { error } = await supabase.from('subjects').insert(toInsert)
+      if (error) throw error
+      await fetchSubjects()
+      setSubjectSuccess(`Added ${toInsert.length} subjects for ${subjectCurriculum} curriculum.`)
+      setTimeout(() => setSubjectSuccess(null), 3000)
+    } catch (e) { setSubjectError(e.message) } finally { setSubjectLoading(false) }
+  }
+
+  // ── Eduman rule engine ────────────────────────────────────────────────────
+
+  async function refreshEduman(schoolId) {
+    const id = schoolId || school?.id
+    if (!id) return
+    setEdumanLoading(true)
+    try {
+      const suggestions = await getSuggestions(id)
+      setEdumanSuggestions(suggestions.length ? suggestions : [{
+        id: 'all_good', priority: 0, level: 'optional',
+        message: 'Everything looks great! Your school is fully set up.',
+        action_label: null, action_tab: null,
+      }])
+    } catch (e) {
+      console.warn('Eduman refresh failed:', e)
+    } finally {
+      setEdumanLoading(false)
+    }
+  }
+
+  // Refresh Eduman once after initial data load — use school.id (primitive) not school object
+  useEffect(() => {
+    if (!school?.id) return
+    // Debounce: wait 800ms after last data change before querying
+    const timer = setTimeout(() => refreshEduman(school.id), 800)
+    return () => clearTimeout(timer)
+  }, [
+    school?.id,
+    stats.totalStudents,
+    stats.totalTeachers,
+    stats.totalClasses,
+    subjects.length,
+    approvedTeachers.length,
+    classes.length,
+  ])
+
+  // ── Student profile ───────────────────────────────────────────────────────
+
+  async function openStudentProfile(student) {
+    setProfileStudent(student)
+    setEditStudentData({ ...student })
+    setEditingStudent(false)
+    setStudentEditMsg(null)
+    setStudentPin(null)
+    setShowStudentProfile(true)
+    
+    // Fetch the student's PIN
+    setStudentPinLoading(true)
+    const { data } = await supabase
+      .from('student_access')
+      .select('access_pin, pin_changed')
+      .eq('student_id', student.id)
+      .maybeSingle()
+    setStudentPin(data?.access_pin || null)
+    setStudentPinLoading(false)
+  }
+
+  async function saveStudentEdit() {
+    setStudentEditSaving(true)
+    setStudentEditMsg(null)
+    const { error } = await supabase
+      .from('students')
+      .update({
+        surname:      editStudentData.surname,
+        first_name:   editStudentData.first_name,
+        middle_name:  editStudentData.middle_name || null,
+        gender:       editStudentData.gender,
+        dob:          editStudentData.dob,
+        grade_level:  editStudentData.grade_level,
+        nationality:  editStudentData.nationality,
+        county:       editStudentData.county,
+        sub_county:   editStudentData.sub_county,
+        adm_no:       editStudentData.adm_no,
+        parent_name:  editStudentData.parent_name,
+        parent_phone: editStudentData.parent_phone,
+        parent_id:    editStudentData.parent_id,
+        special_needs: editStudentData.special_needs || null,
+      })
+      .eq('id', profileStudent.id)
+
+    if (error) {
+      setStudentEditMsg({ type: 'error', text: 'Failed to save: ' + error.message })
+    } else {
+      setStudentEditMsg({ type: 'success', text: 'Student updated successfully!' })
+      setProfileStudent({ ...profileStudent, ...editStudentData })
+      setEditingStudent(false)
+      await fetchStudents()
+    }
+    setStudentEditSaving(false)
+  }
+
+  async function deleteStudent(student) {
+    if (!window.confirm(`Permanently delete ${student.surname} ${student.first_name} (${student.upi})?`)) return
+    await supabase.from('student_access').delete().eq('student_id', student.id)
+    await supabase.from('students').delete().eq('id', student.id)
+    setShowStudentProfile(false)
+    setProfileStudent(null)
+    await fetchStudents()
+    await fetchStats()
+  }
+
+  // ── Open teacher profile ──────────────────────────────────────────────────
+  function openTeacherProfile(teacher) {
+    setSelectedTeacher(teacher)
+    setEditSubject(teacher.subject_assigned || '')
+    setSubjectDropdownSearch(teacher.subject_assigned || '')
+    setShowSubjectDropdown(false)
+    setTeacherSaveMsg(null)
+    setShowTeacherProfile(true)
+  }
+
+  // ── Save subject to teacher record ───────────────────────────────────────
+  async function saveTeacherSubject() {
+    if (!selectedTeacher) return
+    setTeacherSaving(true)
+    setTeacherSaveMsg(null)
+    const { error } = await supabase
+      .from('teachers')
+      .update({ subject_assigned: editSubject.trim() || null })
+      .eq('id', selectedTeacher.id)
+    if (error) {
+      setTeacherSaveMsg({ type: 'error', text: 'Failed to save: ' + error.message })
+    } else {
+      setTeacherSaveMsg({ type: 'success', text: 'Subject saved successfully!' })
+      // Update local state so table reflects change immediately
+      setApprovedTeachers(prev =>
+        prev.map(t => t.id === selectedTeacher.id ? { ...t, subject_assigned: editSubject.trim() || null } : t)
+      )
+      setSelectedTeacher(prev => ({ ...prev, subject_assigned: editSubject.trim() || null }))
+    }
+    setTeacherSaving(false)
+  }
+
+  // ── Open class assignment modal ───────────────────────────────────────────
+  function openClassAssign(teacher) {
+    setAssignTeacher(teacher)
+    // Pre-tick classes already assigned to this teacher
+    const current = classes.filter(c => c.teacher_id === teacher.id).map(c => c.id)
+    setAssignedClassIds(current)
+    setClassSaveMsg(null)
+    setShowClassAssign(true)
+  }
+
+  // ── Toggle a class checkbox ───────────────────────────────────────────────
+  function toggleClassAssign(classId) {
+    setAssignedClassIds(prev =>
+      prev.includes(classId) ? prev.filter(id => id !== classId) : [...prev, classId]
+    )
+  }
+
+  // ── Save class assignments ────────────────────────────────────────────────
+  async function saveClassAssignments() {
+    if (!assignTeacher) return
+    setClassSaving(true)
+    setClassSaveMsg(null)
+
+    try {
+      // 1. Remove this teacher from ALL classes in the school first
+      const { error: clearError } = await supabase
+        .from('classes')
+        .update({ teacher_id: null })
+        .eq('school_id', school.id)
+        .eq('teacher_id', assignTeacher.id)
+
+      if (clearError) throw clearError
+
+      // 2. Assign teacher to the ticked classes
+      if (assignedClassIds.length > 0) {
+        const { error: assignError } = await supabase
+          .from('classes')
+          .update({ teacher_id: assignTeacher.id })
+          .in('id', assignedClassIds)
+
+        if (assignError) throw assignError
+      }
+
+      // 3. Update class_assigned on the teacher record (first class name, or comma-list)
+      const assignedNames = classes
+        .filter(c => assignedClassIds.includes(c.id))
+        .map(c => c.class_name)
+        .join(', ')
+
+      const { error: teacherError } = await supabase
+        .from('teachers')
+        .update({ class_assigned: assignedNames || null })
+        .eq('id', assignTeacher.id)
+
+      if (teacherError) throw teacherError
+
+      // 4. Refresh local state
+      await fetchClasses()
+      await fetchTeachers()
+
+      setClassSaveMsg({ type: 'success', text: `Saved! ${assignedClassIds.length} class${assignedClassIds.length !== 1 ? 'es' : ''} assigned.` })
+      setTimeout(() => { setShowClassAssign(false); setClassSaveMsg(null) }, 1500)
+    } catch (err) {
+      setClassSaveMsg({ type: 'error', text: 'Failed to save: ' + err.message })
+    } finally {
+      setClassSaving(false)
+    }
+  }
+
+  // ── Assign/Transfer teacher to a specific class ──────────────────────────
+  async function assignTeacherToClass(classId, teacherId) {
+    try {
+      const { error } = await supabase
+        .from('classes')
+        .update({ teacher_id: teacherId || null })
+        .eq('id', classId)
+
+      if (error) throw error
+
+      await fetchClasses()
+      await fetchTeachers()
+      setShowClassTeacherModal(false)
+      setSelectedClassForTeacher(null)
+    } catch (err) {
+      console.error('Failed to assign teacher:', err)
+    }
   }
 
   async function handleLogout() {
@@ -701,6 +1098,7 @@ function SchoolDashboard() {
           {/* ── TEACHERS ── */}
           {activeTab === 'teachers' && (
             <div className="space-y-6 animate-fade-in">
+              <BackButton onClick={() => setActiveTab('overview')} />
               {teacherError && <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">{teacherError}</div>}
 
               {/* Pending */}
@@ -766,33 +1164,63 @@ function SchoolDashboard() {
                           <tr className="bg-gray-50 border-b border-gray-200">
                             <th className="text-left py-3 px-4 text-xs font-medium text-gray-500 uppercase tracking-wider">Teacher</th>
                             <th className="text-left py-3 px-4 text-xs font-medium text-gray-500 uppercase tracking-wider hidden sm:table-cell">Code</th>
-                            <th className="text-left py-3 px-4 text-xs font-medium text-gray-500 uppercase tracking-wider hidden md:table-cell">Class</th>
+                            <th className="text-left py-3 px-4 text-xs font-medium text-gray-500 uppercase tracking-wider hidden md:table-cell">Classes</th>
                             <th className="text-left py-3 px-4 text-xs font-medium text-gray-500 uppercase tracking-wider hidden md:table-cell">Subject</th>
-                            <th className="text-left py-3 px-4 text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
+                            <th className="text-right py-3 px-4 text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-100">
-                          {approvedTeachers.map(teacher => (
-                            <tr key={teacher.id} className="hover:bg-gray-50 transition-colors">
-                              <td className="py-3 px-4">
-                                <div className="flex items-center gap-3">
-                                  <div className="w-8 h-8 rounded-full bg-emerald-100 flex items-center justify-center text-emerald-700 text-xs font-bold shrink-0">
-                                    {teacher.full_name?.[0]?.toUpperCase()}
+                          {approvedTeachers.map(teacher => {
+                            const teacherClasses = classes.filter(c => c.teacher_id === teacher.id)
+                            return (
+                              <tr key={teacher.id} className="hover:bg-gray-50 transition-colors">
+                                <td className="py-3 px-4">
+                                  <div className="flex items-center gap-3">
+                                    <div className="w-8 h-8 rounded-full bg-emerald-100 flex items-center justify-center text-emerald-700 text-xs font-bold shrink-0">
+                                      {teacher.full_name?.[0]?.toUpperCase()}
+                                    </div>
+                                    <div className="min-w-0">
+                                      <p className="text-sm font-medium text-gray-900 truncate">{teacher.full_name}</p>
+                                      <p className="text-xs text-gray-500 truncate">{teacher.email}</p>
+                                    </div>
                                   </div>
-                                  <div className="min-w-0">
-                                    <p className="text-sm font-medium text-gray-900 truncate">{teacher.full_name}</p>
-                                    <p className="text-xs text-gray-500 truncate">{teacher.email}</p>
+                                </td>
+                                <td className="py-3 px-4 hidden sm:table-cell">
+                                  <span className="font-mono text-xs bg-indigo-50 text-indigo-700 px-2 py-1 rounded">{teacher.teacher_code}</span>
+                                </td>
+                                <td className="py-3 px-4 hidden md:table-cell">
+                                  {teacherClasses.length === 0 ? (
+                                    <span className="text-xs text-gray-400">None assigned</span>
+                                  ) : (
+                                    <div className="flex flex-wrap gap-1">
+                                      {teacherClasses.map(c => (
+                                        <span key={c.id} className="bg-indigo-50 text-indigo-700 text-xs px-2 py-0.5 rounded-full font-medium">{c.class_name}</span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-3 px-4 hidden md:table-cell">
+                                  <span className="text-sm text-gray-600">{teacher.subject_assigned || <span className="text-gray-400 italic">Not set</span>}</span>
+                                </td>
+                                <td className="py-3 px-4 text-right">
+                                  <div className="flex items-center justify-end gap-2">
+                                    <button
+                                      onClick={() => openTeacherProfile(teacher)}
+                                      className="text-xs text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 px-2.5 py-1.5 rounded-lg transition-colors font-medium"
+                                    >
+                                      Profile
+                                    </button>
+                                    <button
+                                      onClick={() => openClassAssign(teacher)}
+                                      className="text-xs text-emerald-600 hover:text-emerald-800 hover:bg-emerald-50 px-2.5 py-1.5 rounded-lg transition-colors font-medium"
+                                    >
+                                      Assign Classes
+                                    </button>
                                   </div>
-                                </div>
-                              </td>
-                              <td className="py-3 px-4 hidden sm:table-cell">
-                                <span className="font-mono text-xs bg-indigo-50 text-indigo-700 px-2 py-1 rounded">{teacher.teacher_code}</span>
-                              </td>
-                              <td className="py-3 px-4 text-sm text-gray-600 hidden md:table-cell">{teacher.class_assigned || '—'}</td>
-                              <td className="py-3 px-4 text-sm text-gray-600 hidden md:table-cell">{teacher.subject_assigned || '—'}</td>
-                              <td className="py-3 px-4"><Badge variant="approved">Approved</Badge></td>
-                            </tr>
-                          ))}
+                                </td>
+                              </tr>
+                            )
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -804,7 +1232,8 @@ function SchoolDashboard() {
 
           {/* ── STUDENTS ── */}
           {activeTab === 'students' && (
-            <div className="space-y-4 animate-fade-in">
+            <div className="space-y-6 animate-fade-in">
+              <BackButton onClick={() => setActiveTab('overview')} />
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <h2 className="text-base font-semibold text-gray-900">Student Management</h2>
                 <div className="flex gap-2">
@@ -820,8 +1249,9 @@ function SchoolDashboard() {
               {studentError && <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">{studentError}</div>}
               {studentSuccess && <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 px-4 py-3 rounded-xl text-sm">{studentSuccess}</div>}
 
+              {/* Search and Filter */}
               <div className="bg-white rounded-xl shadow-sm p-4">
-                <div className="flex flex-col sm:flex-row gap-3 mb-4">
+                <div className="flex flex-col sm:flex-row gap-3">
                   <div className="relative flex-1">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
                     <input type="text" placeholder="Search by name, UPI, parent..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} className="w-full pl-9 pr-4 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500" />
@@ -831,16 +1261,19 @@ function SchoolDashboard() {
                     {['PP1','PP2','Grade 1','Grade 2','Grade 3','Grade 4','Grade 5','Grade 6','Grade 7','Grade 8'].map(g => <option key={g} value={g}>{g}</option>)}
                   </select>
                 </div>
+              </div>
 
-                {studentLoading ? (
-                  <div className="text-center py-10 text-gray-400 text-sm">Loading students...</div>
-                ) : students.length === 0 ? (
-                  <div className="text-center py-12">
-                    <GraduationCap className="w-12 h-12 text-gray-200 mx-auto mb-3" />
-                    <p className="text-gray-500 font-medium">No students yet</p>
-                    <button onClick={() => setShowStudentForm(true)} className="mt-3 text-indigo-600 hover:text-indigo-800 text-sm font-medium">Add your first student →</button>
-                  </div>
-                ) : (
+              {studentLoading ? (
+                <div className="text-center py-10 text-gray-400 text-sm">Loading students...</div>
+              ) : students.length === 0 ? (
+                <div className="bg-white rounded-xl shadow-sm p-12 text-center">
+                  <GraduationCap className="w-12 h-12 text-gray-200 mx-auto mb-3" />
+                  <p className="text-gray-500 font-medium">No students yet</p>
+                  <button onClick={() => setShowStudentForm(true)} className="mt-3 text-indigo-600 hover:text-indigo-800 text-sm font-medium">Add your first student →</button>
+                </div>
+              ) : searchQuery || gradeFilter ? (
+                /* Search/Filter Results - List View */
+                <div className="bg-white rounded-xl shadow-sm overflow-hidden">
                   <div className="overflow-x-auto">
                     <table className="w-full">
                       <thead>
@@ -873,15 +1306,10 @@ function SchoolDashboard() {
                               <td className="py-3 px-4 text-sm text-gray-600 hidden md:table-cell">{student.parent_phone}</td>
                               <td className="py-3 px-4 text-right">
                                 <button
-                                  onClick={async () => {
-                                    if (window.confirm(`Delete student ${student.upi}?`)) {
-                                      await supabase.from('students').delete().eq('id', student.id)
-                                      await fetchStudents(); await fetchStats()
-                                    }
-                                  }}
-                                  className="text-xs text-red-600 hover:text-red-800 hover:bg-red-50 px-2 py-1 rounded-lg transition-colors"
+                                  onClick={() => openStudentProfile(student)}
+                                  className="text-xs text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 px-2.5 py-1.5 rounded-lg transition-colors font-medium"
                                 >
-                                  Delete
+                                  View
                                 </button>
                               </td>
                             </tr>
@@ -889,14 +1317,64 @@ function SchoolDashboard() {
                       </tbody>
                     </table>
                   </div>
-                )}
-              </div>
+                </div>
+              ) : (
+                /* Tile View - Grouped by Grade */
+                (() => {
+                  const gradeOrder = ['PP1','PP2','Grade 1','Grade 2','Grade 3','Grade 4','Grade 5','Grade 6','Grade 7','Grade 8']
+                  const studentsByGrade = {}
+                  students.forEach(s => {
+                    const grade = s.grade_level || 'Unassigned'
+                    if (!studentsByGrade[grade]) studentsByGrade[grade] = []
+                    studentsByGrade[grade].push(s)
+                  })
+                  const sortedGrades = Object.keys(studentsByGrade).sort((a, b) => {
+                    if (a === 'Unassigned') return 1
+                    if (b === 'Unassigned') return -1
+                    return gradeOrder.indexOf(a) - gradeOrder.indexOf(b)
+                  })
+                  
+                  return sortedGrades.map(grade => (
+                    <div key={grade} className="space-y-3">
+                      <div className="flex items-center gap-3">
+                        <h3 className="text-sm font-semibold text-gray-700">{grade}</h3>
+                        <span className="bg-indigo-100 text-indigo-700 text-xs px-2 py-0.5 rounded-full font-medium">
+                          {studentsByGrade[grade].length} student{studentsByGrade[grade].length !== 1 ? 's' : ''}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+                        {studentsByGrade[grade].map(student => (
+                          <button
+                            key={student.id}
+                            onClick={() => openStudentProfile(student)}
+                            className="bg-white rounded-xl shadow-sm p-4 text-left hover:shadow-md hover:border-indigo-200 border border-gray-100 transition-all group"
+                          >
+                            <div className="flex items-center gap-3 mb-2">
+                              <div className="w-9 h-9 rounded-xl bg-indigo-100 flex items-center justify-center text-indigo-700 font-bold text-sm shrink-0 group-hover:bg-indigo-200 transition-colors">
+                                {student.surname?.[0]?.toUpperCase()}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-sm font-medium text-gray-900 truncate group-hover:text-indigo-700 transition-colors">
+                                  {student.first_name}
+                                </p>
+                                <p className="text-xs text-gray-500 truncate">{student.surname}</p>
+                              </div>
+                            </div>
+                            <p className="font-mono text-xs text-gray-400 truncate">{student.upi}</p>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                })()
+              )}
             </div>
           )}
 
           {/* ── CLASSES ── */}
           {activeTab === 'classes' && (
-            <div className="space-y-4 animate-fade-in">
+            <div className="space-y-6 animate-fade-in">
+              <BackButton onClick={() => setActiveTab('overview')} />
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <h2 className="text-base font-semibold text-gray-900">Class Management</h2>
                 <button onClick={openClassConfig} className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium transition-colors">
@@ -911,66 +1389,248 @@ function SchoolDashboard() {
                   <p className="text-gray-400 text-sm mt-1">Click "Generate Classes" to set up your class structure</p>
                 </div>
               ) : (
-                <div className="bg-white rounded-xl shadow-sm overflow-hidden">
-                  <div className="overflow-x-auto">
-                    <table className="w-full">
-                      <thead>
-                        <tr className="bg-gray-50 border-b border-gray-200">
-                          <th className="text-left py-3 px-4 text-xs font-medium text-gray-500 uppercase tracking-wider">Class</th>
-                          <th className="text-left py-3 px-4 text-xs font-medium text-gray-500 uppercase tracking-wider hidden sm:table-cell">Grade</th>
-                          <th className="text-left py-3 px-4 text-xs font-medium text-gray-500 uppercase tracking-wider hidden md:table-cell">Curriculum</th>
-                          <th className="text-left py-3 px-4 text-xs font-medium text-gray-500 uppercase tracking-wider">Teacher</th>
-                          <th className="text-right py-3 px-4 text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-gray-100">
-                        {classes.map(cls => {
+                (() => {
+                  // Define proper grade order from smallest to highest
+                  const gradeOrder = ['PP1','PP2','Grade 1','Grade 2','Grade 3','Grade 4','Grade 5','Grade 6','Grade 7','Grade 8','Grade 9','Grade 10','Grade 11','Grade 12']
+                  const classesByGrade = {}
+                  classes.forEach(cls => {
+                    const grade = cls.grade_level || 'Unassigned'
+                    if (!classesByGrade[grade]) classesByGrade[grade] = []
+                    classesByGrade[grade].push(cls)
+                  })
+                  const sortedGrades = Object.keys(classesByGrade).sort((a, b) => {
+                    if (a === 'Unassigned') return 1
+                    if (b === 'Unassigned') return -1
+                    const indexA = gradeOrder.indexOf(a)
+                    const indexB = gradeOrder.indexOf(b)
+                    if (indexA === -1) return 1
+                    if (indexB === -1) return -1
+                    return indexA - indexB
+                  })
+                  
+                  return sortedGrades.map(grade => (
+                    <div key={grade} className="space-y-3">
+                      <div className="flex items-center gap-3">
+                        <h3 className="text-sm font-semibold text-gray-700">{grade}</h3>
+                        <span className="bg-violet-100 text-violet-700 text-xs px-2 py-0.5 rounded-full font-medium">
+                          {classesByGrade[grade].length} class{classesByGrade[grade].length !== 1 ? 'es' : ''}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+                        {classesByGrade[grade].map(cls => {
                           const teacher = approvedTeachers.find(t => t.id === cls.teacher_id)
+                          const studentCount = students.filter(s => s.grade_level === cls.grade_level).length
                           return (
-                            <tr key={cls.id} className="hover:bg-gray-50 transition-colors">
-                              <td className="py-3 px-4 text-sm font-medium text-gray-900">{cls.class_name}</td>
-                              <td className="py-3 px-4 text-sm text-gray-600 hidden sm:table-cell">{cls.grade_level}</td>
-                              <td className="py-3 px-4 hidden md:table-cell">
-                                <span className="bg-violet-50 text-violet-700 text-xs px-2 py-0.5 rounded-full font-medium">{cls.curriculum_type || '—'}</span>
-                              </td>
-                              <td className="py-3 px-4">
-                                <select
-                                  value={cls.teacher_id || ''}
-                                  onChange={e => {
-                                    const { error } = supabase.from('classes').update({ teacher_id: e.target.value || null }).eq('id', cls.id).then(() => fetchClasses())
-                                  }}
-                                  className="text-sm border border-gray-200 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white max-w-[160px]"
-                                >
-                                  <option value="">Unassigned</option>
-                                  {approvedTeachers.map(t => <option key={t.id} value={t.id}>{t.full_name}</option>)}
-                                </select>
-                              </td>
-                              <td className="py-3 px-4 text-right">
+                            <div
+                              key={cls.id}
+                              className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden hover:shadow-md hover:border-indigo-200 transition-all"
+                            >
+                              {/* Class Header */}
+                              <div className="p-4 bg-gradient-to-r from-indigo-500 to-indigo-600">
+                                <div className="flex items-center justify-between">
+                                  <div className="flex items-center gap-3">
+                                    <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center">
+                                      <BookOpen className="w-5 h-5 text-white" />
+                                    </div>
+                                    <div>
+                                      <h4 className="text-white font-semibold">{cls.class_name}</h4>
+                                      <p className="text-indigo-200 text-xs">{cls.grade_level}</p>
+                                    </div>
+                                  </div>
+                                  {cls.curriculum_type && (
+                                    <span className="bg-white/20 text-white text-xs px-2 py-0.5 rounded-full font-medium">
+                                      {cls.curriculum_type}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                              
+                              {/* Class Info */}
+                              <div className="p-4 space-y-3">
+                                {/* Teacher */}
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    {teacher ? (
+                                      <>
+                                        <div className="w-7 h-7 rounded-full bg-emerald-100 flex items-center justify-center text-emerald-700 text-xs font-bold shrink-0">
+                                          {teacher.full_name?.[0]?.toUpperCase()}
+                                        </div>
+                                        <span className="text-sm text-gray-700 truncate">{teacher.full_name}</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <div className="w-7 h-7 rounded-full bg-gray-100 flex items-center justify-center text-gray-400 text-xs shrink-0">
+                                          ?
+                                        </div>
+                                        <span className="text-sm text-gray-400 italic">No teacher</span>
+                                      </>
+                                    )}
+                                  </div>
+                                  <button
+                                    onClick={() => {
+                                      setSelectedClassForTeacher(cls)
+                                      setShowClassTeacherModal(true)
+                                    }}
+                                    className="text-xs text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 px-2 py-1 rounded transition-colors font-medium shrink-0"
+                                  >
+                                    {teacher ? 'Change' : 'Assign'}
+                                  </button>
+                                </div>
+                                
+                                {/* Student Count */}
+                                <div className="flex items-center gap-2 text-sm text-gray-500">
+                                  <GraduationCap className="w-4 h-4" />
+                                  <span>{studentCount} student{studentCount !== 1 ? 's' : ''}</span>
+                                </div>
+                                
+                                {/* Actions */}
                                 <button
                                   onClick={async () => {
                                     await fetchClassStudents(cls.grade_level)
                                     setSelectedClass(cls)
                                     setShowStudentsModal(true)
                                   }}
-                                  className="text-xs text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 px-2 py-1 rounded-lg transition-colors"
+                                  className="w-full py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-sm font-medium transition-colors"
                                 >
                                   View Students
                                 </button>
-                              </td>
-                            </tr>
+                              </div>
+                            </div>
                           )
                         })}
-                      </tbody>
-                    </table>
+                      </div>
+                    </div>
+                  ))
+                })()
+              )}
+            </div>
+          )}
+
+          {/* ── SUBJECTS ── */}
+          {activeTab === 'subjects' && (
+            <div className="space-y-5 animate-fade-in">
+              <BackButton onClick={() => setActiveTab('overview')} />
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-gray-900">Subject Management</h2>
+                  <p className="text-xs text-gray-500 mt-0.5">{subjects.length} subject{subjects.length !== 1 ? 's' : ''} in your school</p>
+                </div>
+              </div>
+
+              {subjectError && <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">{subjectError}</div>}
+              {subjectSuccess && <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 px-4 py-3 rounded-xl text-sm">{subjectSuccess}</div>}
+
+              {/* Generate from curriculum */}
+              <div className="bg-white rounded-xl shadow-sm p-5 border border-indigo-100">
+                <div className="flex items-center gap-2 mb-3">
+                  <Sparkles className="w-4 h-4 text-indigo-500" />
+                  <h3 className="text-sm font-semibold text-gray-800">Auto-Generate from Curriculum</h3>
+                </div>
+                <p className="text-xs text-gray-500 mb-4">
+                  Select a curriculum and click Generate — all standard subjects will be added instantly. Existing subjects are skipped.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <select
+                    value={subjectCurriculum}
+                    onChange={e => setSubjectCurriculum(e.target.value)}
+                    className="flex-1 px-3 py-2.5 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                  >
+                    <option value="CBC">CBC — Competency Based Curriculum</option>
+                    <option value="8-4-4">8-4-4 — Kenya National Curriculum</option>
+                    <option value="IGCSE">IGCSE — Cambridge International</option>
+                    <option value="American">American Curriculum</option>
+                  </select>
+                  <button
+                    onClick={generateSubjects}
+                    disabled={subjectLoading}
+                    className="flex items-center justify-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50 shrink-0"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    {subjectLoading ? 'Generating...' : 'Generate Subjects'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Manual add */}
+              <div className="bg-white rounded-xl shadow-sm p-5">
+                <h3 className="text-sm font-semibold text-gray-800 mb-3 flex items-center gap-2">
+                  <Plus className="w-4 h-4 text-emerald-500" />
+                  Add Subject Manually
+                </h3>
+                <div className="flex gap-3">
+                  <input
+                    type="text"
+                    value={newSubjectName}
+                    onChange={e => { setNewSubjectName(e.target.value); setSubjectError(null) }}
+                    onKeyDown={e => e.key === 'Enter' && addSubject(newSubjectName)}
+                    placeholder="e.g. Environmental Science"
+                    className="flex-1 px-3 py-2.5 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                  />
+                  <button
+                    onClick={() => addSubject(newSubjectName)}
+                    disabled={!newSubjectName.trim()}
+                    className="flex items-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-40 shrink-0"
+                  >
+                    <Plus className="w-4 h-4" /> Add
+                  </button>
+                </div>
+              </div>
+
+              {/* Subject list */}
+              <div className="bg-white rounded-xl shadow-sm overflow-hidden">
+                <div className="px-5 py-4 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center gap-3">
+                  <h3 className="text-sm font-semibold text-gray-800 flex-1">All Subjects</h3>
+                  <div className="relative">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
+                    <input
+                      type="text"
+                      placeholder="Search subjects..."
+                      value={subjectSearch}
+                      onChange={e => setSubjectSearch(e.target.value)}
+                      className="pl-8 pr-4 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 w-48"
+                    />
                   </div>
                 </div>
-              )}
+
+                {subjectLoading && subjects.length === 0 ? (
+                  <div className="p-10 text-center text-gray-400 text-sm">Loading subjects...</div>
+                ) : subjects.length === 0 ? (
+                  <div className="p-12 text-center">
+                    <BookMarked className="w-12 h-12 text-gray-200 mx-auto mb-3" />
+                    <p className="text-gray-500 font-medium">No subjects yet</p>
+                    <p className="text-gray-400 text-sm mt-1">Generate from a curriculum or add manually above</p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-gray-100">
+                    {subjects
+                      .filter(s => !subjectSearch || s.name.toLowerCase().includes(subjectSearch.toLowerCase()))
+                      .map(subject => (
+                        <div key={subject.id} className="flex items-center justify-between px-5 py-3 hover:bg-gray-50 transition-colors group">
+                          <div className="flex items-center gap-3">
+                            <div className="w-7 h-7 rounded-lg bg-indigo-50 flex items-center justify-center shrink-0">
+                              <BookMarked className="w-3.5 h-3.5 text-indigo-500" />
+                            </div>
+                            <span className="text-sm font-medium text-gray-800">{subject.name}</span>
+                          </div>
+                          <button
+                            onClick={() => deleteSubject(subject.id)}
+                            className="opacity-0 group-hover:opacity-100 p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
+                            title="Delete subject"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
           {/* ── MESSAGES ── */}
           {activeTab === 'messages' && (
             <div className="space-y-4 animate-fade-in">
+              <BackButton onClick={() => setActiveTab('overview')} />
               <div className="flex items-center justify-between">
                 <h2 className="text-base font-semibold text-gray-900">Messages</h2>
                 <button onClick={() => setShowComposeForm(true)} className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium transition-colors">
@@ -1343,6 +2003,644 @@ function SchoolDashboard() {
           </div>
         </div>
       </Modal>
+
+      {/* ── Teacher Profile Modal ── */}
+      <Modal
+        open={showTeacherProfile && !!selectedTeacher}
+        onClose={() => { setShowTeacherProfile(false); setSelectedTeacher(null); setTeacherSaveMsg(null) }}
+        title="Teacher Profile"
+        maxWidth="max-w-lg"
+      >
+        {selectedTeacher && (
+          <div className="space-y-5">
+            {/* Header */}
+            <div className="flex items-center gap-4 pb-4 border-b border-gray-100">
+              <div className="w-14 h-14 rounded-2xl bg-emerald-100 flex items-center justify-center text-emerald-700 text-2xl font-bold shrink-0">
+                {selectedTeacher.full_name?.[0]?.toUpperCase()}
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-gray-900">{selectedTeacher.full_name}</h3>
+                <p className="text-sm text-gray-500">{selectedTeacher.email}</p>
+                <div className="flex items-center gap-2 mt-1">
+                  <Badge variant="approved">Approved</Badge>
+                  {selectedTeacher.teacher_code && (
+                    <span className="font-mono text-xs bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded border border-indigo-200">
+                      {selectedTeacher.teacher_code}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Info grid */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="p-3 bg-gray-50 rounded-xl">
+                <p className="text-xs text-gray-500 mb-0.5">Classes Assigned</p>
+                <p className="text-sm font-medium text-gray-800">
+                  {classes.filter(c => c.teacher_id === selectedTeacher.id).map(c => c.class_name).join(', ') || '—'}
+                </p>
+              </div>
+              <div className="p-3 bg-gray-50 rounded-xl">
+                <p className="text-xs text-gray-500 mb-0.5">School</p>
+                <p className="text-sm font-medium text-gray-800">{school?.school_name}</p>
+              </div>
+            </div>
+
+            {/* Subject assignment */}
+            <div className="p-4 bg-indigo-50 rounded-xl border border-indigo-100">
+              <label className="block text-sm font-semibold text-indigo-800 mb-2">
+                Assign Subject
+              </label>
+
+              {subjects.length === 0 ? (
+                /* No subjects in system yet — fallback to free text */
+                <div className="space-y-2">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={editSubject}
+                      onChange={e => setEditSubject(e.target.value)}
+                      placeholder="e.g. Mathematics"
+                      className="flex-1 px-3 py-2 border border-indigo-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                    />
+                    <button
+                      onClick={saveTeacherSubject}
+                      disabled={teacherSaving}
+                      className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50 shrink-0"
+                    >
+                      {teacherSaving ? 'Saving...' : 'Save'}
+                    </button>
+                  </div>
+                  <p className="text-xs text-amber-600">
+                    No subjects added yet.{' '}
+                    <button onClick={() => { setShowTeacherProfile(false); setActiveTab('subjects') }} className="underline font-medium">
+                      Add subjects first
+                    </button>{' '}
+                    to use the dropdown.
+                  </p>
+                </div>
+              ) : (
+                /* Searchable subject dropdown */
+                <div className="space-y-2">
+                  {/* Current value display */}
+                  {editSubject && (
+                    <div className="flex items-center gap-2 px-3 py-2 bg-white border border-indigo-200 rounded-lg">
+                      <BookMarked className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                      <span className="text-sm font-medium text-indigo-700 flex-1">{editSubject}</span>
+                      <button onClick={() => setEditSubject('')} className="text-gray-400 hover:text-red-500 transition-colors">
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Search input */}
+                  <div className="relative">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
+                    <input
+                      type="text"
+                      value={subjectDropdownSearch}
+                      onChange={e => { setSubjectDropdownSearch(e.target.value); setShowSubjectDropdown(true) }}
+                      onFocus={() => setShowSubjectDropdown(true)}
+                      placeholder="Search subjects..."
+                      className="w-full pl-8 pr-4 py-2 border border-indigo-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                    />
+                  </div>
+
+                  {/* Dropdown list */}
+                  {showSubjectDropdown && (
+                    <div className="border border-gray-200 rounded-lg bg-white shadow-md max-h-44 overflow-y-auto">
+                      {subjects
+                        .filter(s => !subjectDropdownSearch || s.name.toLowerCase().includes(subjectDropdownSearch.toLowerCase()))
+                        .map(s => (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => {
+                              setEditSubject(s.name)
+                              setSubjectDropdownSearch('')
+                              setShowSubjectDropdown(false)
+                            }}
+                            className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-left text-sm hover:bg-indigo-50 transition-colors border-b border-gray-100 last:border-0 ${editSubject === s.name ? 'bg-indigo-50 text-indigo-700 font-medium' : 'text-gray-700'}`}
+                          >
+                            <BookMarked className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                            {s.name}
+                            {editSubject === s.name && <CheckCircle className="w-3.5 h-3.5 text-indigo-500 ml-auto shrink-0" />}
+                          </button>
+                        ))}
+                      {subjects.filter(s => !subjectDropdownSearch || s.name.toLowerCase().includes(subjectDropdownSearch.toLowerCase())).length === 0 && (
+                        <div className="px-3 py-4 text-center text-xs text-gray-400">No subjects match "{subjectDropdownSearch}"</div>
+                      )}
+                    </div>
+                  )}
+
+                  <button
+                    onClick={saveTeacherSubject}
+                    disabled={teacherSaving || !editSubject}
+                    className="w-full flex items-center justify-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+                  >
+                    {teacherSaving ? 'Saving...' : 'Save Subject'}
+                  </button>
+                </div>
+              )}
+
+              {teacherSaveMsg && (
+                <p className={`text-xs mt-2 font-medium ${teacherSaveMsg.type === 'success' ? 'text-emerald-600' : 'text-red-600'}`}>
+                  {teacherSaveMsg.text}
+                </p>
+              )}
+            </div>
+
+            {/* Shortcut to class assignment */}
+            <div className="flex justify-end pt-1">
+              <button
+                onClick={() => { setShowTeacherProfile(false); openClassAssign(selectedTeacher) }}
+                className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-medium transition-colors"
+              >
+                <BookOpen className="w-4 h-4" /> Assign Classes →
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* ── Class Assignment Modal ── */}
+      <Modal
+        open={showClassAssign && !!assignTeacher}
+        onClose={() => { setShowClassAssign(false); setAssignTeacher(null); setClassSaveMsg(null) }}
+        title={assignTeacher ? `Assign Classes — ${assignTeacher.full_name}` : ''}
+        maxWidth="max-w-lg"
+      >
+        {assignTeacher && (
+          <div className="space-y-4">
+            {/* Teacher summary */}
+            <div className="flex items-center gap-3 p-3 bg-gray-50 rounded-xl">
+              <div className="w-9 h-9 rounded-full bg-emerald-100 flex items-center justify-center text-emerald-700 text-sm font-bold shrink-0">
+                {assignTeacher.full_name?.[0]?.toUpperCase()}
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-gray-900">{assignTeacher.full_name}</p>
+                <p className="text-xs text-gray-500">{assignTeacher.subject_assigned || 'No subject set'}</p>
+              </div>
+              <span className="ml-auto text-xs text-indigo-600 font-medium bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200">
+                {assignedClassIds.length} selected
+              </span>
+            </div>
+
+            <p className="text-xs text-gray-500">
+              Tick the classes to assign to this teacher. Unticking removes the assignment. Click Save when done.
+            </p>
+
+            {/* Class list grouped by grade */}
+            {classes.length === 0 ? (
+              <div className="text-center py-8 text-gray-400 text-sm">
+                No classes yet. Generate classes first from the Classes tab.
+              </div>
+            ) : (
+              <div className="space-y-1 max-h-72 overflow-y-auto pr-1">
+                {classes.map(cls => {
+                  const isChecked = assignedClassIds.includes(cls.id)
+                  const currentTeacher = approvedTeachers.find(t => t.id === cls.teacher_id)
+                  const takenByOther = cls.teacher_id && cls.teacher_id !== assignTeacher.id
+
+                  return (
+                    <label
+                      key={cls.id}
+                      className={`flex items-center gap-3 p-3 rounded-xl cursor-pointer transition-colors ${
+                        isChecked
+                          ? 'bg-indigo-50 border border-indigo-200'
+                          : 'bg-gray-50 border border-transparent hover:bg-gray-100'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleClassAssign(cls.id)}
+                        className="w-4 h-4 accent-indigo-600 shrink-0"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-medium text-gray-900">{cls.class_name}</p>
+                        <p className="text-xs text-gray-400">{cls.grade_level} · {cls.curriculum_type || 'No curriculum'}</p>
+                      </div>
+                      {takenByOther && (
+                        <span className="text-xs text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200 shrink-0">
+                          {currentTeacher?.full_name?.split(' ')[0]}
+                        </span>
+                      )}
+                      {isChecked && (
+                        <CheckCircle className="w-4 h-4 text-indigo-500 shrink-0" />
+                      )}
+                    </label>
+                  )
+                })}
+              </div>
+            )}
+
+            {classSaveMsg && (
+              <div className={`px-3 py-2 rounded-lg text-sm font-medium ${
+                classSaveMsg.type === 'success'
+                  ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
+                  : 'bg-red-50 border border-red-200 text-red-700'
+              }`}>
+                {classSaveMsg.text}
+              </div>
+            )}
+
+            <div className="flex gap-3 justify-end pt-2 border-t border-gray-100">
+              <button
+                onClick={() => { setShowClassAssign(false); setAssignTeacher(null) }}
+                className="px-4 py-2 border border-gray-200 text-gray-600 hover:bg-gray-50 rounded-lg text-sm font-medium transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={saveClassAssignments}
+                disabled={classSaving}
+                className="flex items-center gap-1.5 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+              >
+                <CheckCircle className="w-4 h-4" />
+                {classSaving ? 'Saving...' : 'Save Assignments'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* ── PIN Modal ── */}
+      <Modal
+        open={!!pinModal}
+        onClose={() => setPinModal(null)}
+        title={pinModal?.pins ? 'Students Imported — PINs Generated' : 'Student Added — PIN Generated'}
+        maxWidth="max-w-lg"
+      >
+        {pinModal && (
+          <div className="space-y-4">
+            {/* Single student PIN */}
+            {pinModal.pin && (
+              <>
+                <div className="flex flex-col items-center py-4">
+                  <div className="w-14 h-14 rounded-2xl bg-emerald-100 flex items-center justify-center mb-3">
+                    <CheckCircle className="w-7 h-7 text-emerald-600" />
+                  </div>
+                  <p className="text-base font-semibold text-gray-900">{pinModal.name}</p>
+                  <p className="text-sm text-gray-500 mt-1">Student added successfully</p>
+                </div>
+                <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-5 text-center">
+                  <p className="text-xs text-indigo-600 font-medium mb-2 uppercase tracking-wide">Login PIN</p>
+                  <p className="text-4xl font-mono font-bold text-indigo-700 tracking-widest">{pinModal.pin}</p>
+                  <p className="text-xs text-gray-500 mt-3">Share this PIN with the student. They will be asked to change it on first login.</p>
+                </div>
+              </>
+            )}
+
+            {/* Bulk import PINs */}
+            {pinModal.pins && (
+              <>
+                <div className="flex items-center gap-3 p-4 bg-emerald-50 border border-emerald-200 rounded-xl">
+                  <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0" />
+                  <div>
+                    <p className="text-sm font-semibold text-emerald-800">
+                      {pinModal.count} student{pinModal.count !== 1 ? 's' : ''} imported
+                      {pinModal.fail > 0 && ` · ${pinModal.fail} failed`}
+                    </p>
+                    <p className="text-xs text-emerald-600">PINs have been generated for all imported students</p>
+                  </div>
+                </div>
+
+                <div className="max-h-64 overflow-y-auto border border-gray-200 rounded-xl">
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-50 sticky top-0">
+                      <tr>
+                        <th className="text-left py-2.5 px-4 text-xs font-medium text-gray-500 uppercase">Name</th>
+                        <th className="text-left py-2.5 px-4 text-xs font-medium text-gray-500 uppercase">UPI</th>
+                        <th className="text-left py-2.5 px-4 text-xs font-medium text-gray-500 uppercase">Grade</th>
+                        <th className="text-left py-2.5 px-4 text-xs font-medium text-gray-500 uppercase">PIN</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {pinModal.pins.map((p, i) => (
+                        <tr key={i} className="hover:bg-gray-50">
+                          <td className="py-2.5 px-4 font-medium text-gray-800">{p.name}</td>
+                          <td className="py-2.5 px-4 font-mono text-xs text-gray-500">{p.upi}</td>
+                          <td className="py-2.5 px-4 text-gray-600">{p.grade}</td>
+                          <td className="py-2.5 px-4 font-mono font-bold text-indigo-600">{p.pin}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+
+            <div className="flex gap-3 pt-2 border-t border-gray-100">
+              {pinModal.pins && (
+                <button
+                  onClick={() => {
+                    const rows = [['Name','UPI','Grade','PIN'], ...pinModal.pins.map(p => [p.name, p.upi, p.grade, p.pin])]
+                    const csv = rows.map(r => r.join(',')).join('\n')
+                    const a = document.createElement('a')
+                    a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv)
+                    a.download = 'student_pins.csv'
+                    a.click()
+                  }}
+                  className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium transition-colors"
+                >
+                  <Download className="w-4 h-4" /> Download PIN List (CSV)
+                </button>
+              )}
+              <button
+                onClick={() => setPinModal(null)}
+                className="ml-auto px-4 py-2 border border-gray-200 text-gray-600 hover:bg-gray-50 rounded-lg text-sm font-medium transition-colors"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* ── Student Profile Modal ── */}
+      <Modal
+        open={showStudentProfile && !!profileStudent}
+        onClose={() => { setShowStudentProfile(false); setProfileStudent(null); setEditingStudent(false); setStudentEditMsg(null) }}
+        title={editingStudent ? 'Edit Student' : 'Student Profile'}
+        maxWidth="max-w-2xl"
+      >
+        {profileStudent && (
+          <div className="space-y-5">
+            {/* Header */}
+            {!editingStudent && (
+              <div className="flex items-center gap-4 pb-4 border-b border-gray-100">
+                <div className="w-14 h-14 rounded-2xl bg-indigo-100 flex items-center justify-center text-indigo-700 text-2xl font-bold shrink-0">
+                  {profileStudent.surname?.[0]?.toUpperCase()}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <h3 className="text-lg font-bold text-gray-900">
+                    {profileStudent.surname}, {profileStudent.first_name} {profileStudent.middle_name || ''}
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-2 mt-1">
+                    <span className="bg-indigo-50 text-indigo-700 text-xs px-2 py-0.5 rounded-full font-medium">{profileStudent.grade_level}</span>
+                    <span className="font-mono text-xs text-gray-500">{profileStudent.upi}</span>
+                  </div>
+                </div>
+                {/* Action buttons */}
+                <div className="flex gap-2 shrink-0">
+                  <button
+                    onClick={() => { setEditingStudent(true); setStudentEditMsg(null) }}
+                    className="flex items-center gap-1.5 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-medium transition-colors"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    onClick={() => deleteStudent(profileStudent)}
+                    className="flex items-center gap-1.5 px-3 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-medium transition-colors"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* View mode */}
+            {!editingStudent && (
+              <div className="space-y-4">
+                {/* Login PIN Card */}
+                <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-xs font-semibold text-amber-700 mb-1">Student Login PIN</p>
+                      {studentPinLoading ? (
+                        <p className="text-sm text-amber-600">Loading...</p>
+                      ) : studentPin ? (
+                        <p className="font-mono text-2xl font-bold text-amber-800 tracking-widest">{studentPin}</p>
+                      ) : (
+                        <p className="text-sm text-amber-600">No PIN set</p>
+                      )}
+                    </div>
+                    <div className="p-3 bg-amber-100 rounded-xl shrink-0">
+                      <svg className="w-6 h-6 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                      </svg>
+                    </div>
+                  </div>
+                  <p className="text-xs text-amber-600 mt-2">Share this PIN with the student for login access</p>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {[
+                  { label: 'UPI',            value: profileStudent.upi,           mono: true },
+                  { label: 'Assessment No',  value: profileStudent.assessment_no  },
+                  { label: 'Admission No',   value: profileStudent.adm_no         },
+                  { label: 'Date of Birth',  value: profileStudent.dob            },
+                  { label: 'Gender',         value: profileStudent.gender         },
+                  { label: 'Nationality',    value: profileStudent.nationality    },
+                  { label: 'County',         value: profileStudent.county         },
+                  { label: 'Sub County',     value: profileStudent.sub_county     },
+                  { label: 'Grade',          value: profileStudent.grade_level    },
+                  { label: 'Birth Cert No',  value: profileStudent.birth_cert_no  },
+                  { label: 'Special Needs',  value: profileStudent.special_needs  },
+                ].map(item => (
+                  <div key={item.label} className="p-3 bg-gray-50 rounded-xl">
+                    <p className="text-xs text-gray-500 mb-0.5">{item.label}</p>
+                    <p className={`text-sm font-medium text-gray-800 break-all ${item.mono ? 'font-mono' : ''}`}>
+                      {item.value || <span className="text-gray-300">—</span>}
+                    </p>
+                  </div>
+                ))}
+                {/* Parent info spanning full width */}
+                <div className="col-span-2 sm:col-span-3 p-4 bg-indigo-50 rounded-xl">
+                  <p className="text-xs font-semibold text-indigo-700 mb-2">Parent / Guardian</p>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    <div><p className="text-xs text-gray-500">Name</p><p className="text-sm font-medium text-gray-800">{profileStudent.parent_name || '—'}</p></div>
+                    <div><p className="text-xs text-gray-500">Phone</p><p className="text-sm font-medium text-gray-800">{profileStudent.parent_phone || '—'}</p></div>
+                    <div><p className="text-xs text-gray-500">ID No</p><p className="text-sm font-medium text-gray-800">{profileStudent.parent_id || '—'}</p></div>
+                  </div>
+                </div>
+                </div>
+              </div>
+            )}
+
+            {/* Edit mode */}
+            {editingStudent && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {[
+                    { key: 'surname',      label: 'Surname',       required: true },
+                    { key: 'first_name',   label: 'First Name',    required: true },
+                    { key: 'middle_name',  label: 'Middle Name'                   },
+                    { key: 'dob',          label: 'Date of Birth', type: 'date'   },
+                    { key: 'nationality',  label: 'Nationality'                   },
+                    { key: 'county',       label: 'County'                        },
+                    { key: 'sub_county',   label: 'Sub County'                    },
+                    { key: 'adm_no',       label: 'Admission No'                  },
+                    { key: 'parent_name',  label: 'Parent Name'                   },
+                    { key: 'parent_phone', label: 'Parent Phone'                  },
+                    { key: 'parent_id',    label: 'Parent ID'                     },
+                    { key: 'special_needs',label: 'Special Needs'                 },
+                  ].map(field => (
+                    <div key={field.key}>
+                      <label className="block text-xs font-medium text-gray-600 mb-1">
+                        {field.label} {field.required && <span className="text-red-500">*</span>}
+                      </label>
+                      <input
+                        type={field.type || 'text'}
+                        value={editStudentData[field.key] || ''}
+                        onChange={e => setEditStudentData(prev => ({ ...prev, [field.key]: e.target.value }))}
+                        className={inputCls}
+                      />
+                    </div>
+                  ))}
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600 mb-1">Gender</label>
+                    <select
+                      value={editStudentData.gender || ''}
+                      onChange={e => setEditStudentData(prev => ({ ...prev, gender: e.target.value }))}
+                      className={inputCls}
+                    >
+                      <option value="">Select</option>
+                      <option>Male</option>
+                      <option>Female</option>
+                      <option>Other</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600 mb-1">Grade Level</label>
+                    <select
+                      value={editStudentData.grade_level || ''}
+                      onChange={e => setEditStudentData(prev => ({ ...prev, grade_level: e.target.value }))}
+                      className={inputCls}
+                    >
+                      <option value="">Select Grade</option>
+                      {['PP1','PP2','Grade 1','Grade 2','Grade 3','Grade 4','Grade 5','Grade 6','Grade 7','Grade 8'].map(g => (
+                        <option key={g}>{g}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {studentEditMsg && (
+                  <div className={`px-4 py-3 rounded-xl text-sm font-medium ${studentEditMsg.type === 'success' ? 'bg-emerald-50 border border-emerald-200 text-emerald-700' : 'bg-red-50 border border-red-200 text-red-700'}`}>
+                    {studentEditMsg.text}
+                  </div>
+                )}
+
+                <div className="flex gap-3 justify-end pt-2 border-t border-gray-100">
+                  <button
+                    onClick={() => { setEditingStudent(false); setStudentEditMsg(null) }}
+                    className="px-4 py-2 border border-gray-200 text-gray-600 hover:bg-gray-50 rounded-lg text-sm font-medium transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={saveStudentEdit}
+                    disabled={studentEditSaving}
+                    className="flex items-center gap-1.5 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+                  >
+                    {studentEditSaving ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* ── Teacher Assignment Modal ── */}
+      <Modal
+        open={showClassTeacherModal && !!selectedClassForTeacher}
+        onClose={() => { setShowClassTeacherModal(false); setSelectedClassForTeacher(null) }}
+        title="Assign Teacher to Class"
+        maxWidth="max-w-md"
+      >
+        {selectedClassForTeacher && (
+          <div className="space-y-5">
+            {/* Class Info */}
+            <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-indigo-100 flex items-center justify-center">
+                  <BookOpen className="w-5 h-5 text-indigo-700" />
+                </div>
+                <div>
+                  <h4 className="font-semibold text-gray-900">{selectedClassForTeacher.class_name}</h4>
+                  <p className="text-sm text-gray-600">{selectedClassForTeacher.grade_level}</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Current Teacher */}
+            {selectedClassForTeacher.teacher_id && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
+                <p className="text-xs font-medium text-amber-700 mb-2">Current Teacher</p>
+                <div className="flex items-center gap-2">
+                  {(() => {
+                    const currentTeacher = approvedTeachers.find(t => t.id === selectedClassForTeacher.teacher_id)
+                    return currentTeacher ? (
+                      <>
+                        <div className="w-8 h-8 rounded-full bg-amber-100 flex items-center justify-center text-amber-700 text-sm font-bold">
+                          {currentTeacher.full_name?.[0]?.toUpperCase()}
+                        </div>
+                        <span className="text-sm font-medium text-gray-900">{currentTeacher.full_name}</span>
+                      </>
+                    ) : (
+                      <span className="text-sm text-gray-500 italic">Teacher not found</span>
+                    )
+                  })()}
+                </div>
+              </div>
+            )}
+
+            {/* Teacher Selection */}
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                {selectedClassForTeacher.teacher_id ? 'Change to' : 'Select Teacher'}
+              </label>
+              <select
+                onChange={(e) => {
+                  const teacherId = e.target.value === '' ? null : e.target.value
+                  assignTeacherToClass(selectedClassForTeacher.id, teacherId)
+                }}
+                defaultValue={selectedClassForTeacher.teacher_id || ''}
+                className="w-full px-4 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+              >
+                <option value="">-- No Teacher (Remove) --</option>
+                {approvedTeachers.map(teacher => (
+                  <option key={teacher.id} value={teacher.id}>
+                    {teacher.full_name}
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs text-gray-500 mt-2">
+                {selectedClassForTeacher.teacher_id 
+                  ? 'Select a different teacher to transfer this class, or choose "No Teacher" to remove the current assignment.'
+                  : 'Select a teacher from the list to assign them to this class.'}
+              </p>
+            </div>
+
+            {/* Info Note */}
+            <div className="bg-blue-50 border border-blue-200 rounded-xl p-3">
+              <p className="text-xs text-blue-700">
+                <strong>Note:</strong> The assignment will be saved immediately when you select a teacher.
+              </p>
+            </div>
+
+            <div className="flex gap-3 justify-end pt-2 border-t border-gray-100">
+              <button
+                onClick={() => { setShowClassTeacherModal(false); setSelectedClassForTeacher(null) }}
+                className="px-4 py-2 border border-gray-200 text-gray-600 hover:bg-gray-50 rounded-lg text-sm font-medium transition-colors"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* ── Eduman floating widget ── */}
+      <EdumanWidget
+        suggestions={edumanSuggestions}
+        onAction={tab => setActiveTab(tab)}
+        onRefresh={() => refreshEduman(school?.id)}
+        loading={edumanLoading}
+      />
     </div>
   )
 }

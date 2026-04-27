@@ -7,6 +7,9 @@ import SchoolSignup from './pages/SchoolSignup'
 import SchoolDashboard from './pages/SchoolDashboard'
 import TeacherSignup from './pages/TeacherSignup'
 import TeacherDashboard from './pages/TeacherDashboard'
+import StudentLogin from './pages/StudentLogin'
+import StudentDashboard from './pages/StudentDashboard'
+import { isStudentLoggedIn } from './lib/studentAuth'
 
 function App() {
   const [role, setRole] = useState(null)
@@ -76,6 +79,13 @@ function App() {
       <Route path="/login" element={<Login />} />
       <Route path="/signup" element={<SchoolSignup />} />
       <Route path="/teacher-signup" element={<TeacherSignup />} />
+      <Route path="/student-login" element={<StudentLogin />} />
+
+      {/* Protected: /student-dashboard — sessionStorage based */}
+      <Route
+        path="/student-dashboard"
+        element={isStudentLoggedIn() ? <StudentDashboard /> : <Navigate to="/student-login" replace />}
+      />
 
       {/* Protected: /dashboard — role-based */}
       <Route
